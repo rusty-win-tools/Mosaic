@@ -1,5 +1,5 @@
 use crate::{
-    board::Tile,
+    board::{Content, Tile},
     feed::{Feed, Feeds},
     geometry::{Region, fit},
     source::{Key, Source},
@@ -41,12 +41,11 @@ impl Pictures {
         self.feeds.get(&key).unwrap_or(&Feed::Connecting)
     }
 
-    pub fn paint(&self, ui: &Ui, bounds: Rect, tile: &Tile) -> bool {
-        let key = tile.source.key;
+    pub fn paint(&self, ui: &Ui, bounds: Rect, key: Key, crop: Region) -> bool {
         let Some(frame) = self.get(key).image() else {
             return false;
         };
-        let Some(crop) = tile.crop.pixels(frame.window, false) else {
+        let Some(crop) = crop.pixels(frame.window, false) else {
             return false;
         };
         let Some(uv) = crop.uv(frame.area) else {
@@ -60,30 +59,42 @@ impl Pictures {
 }
 
 pub struct Editor {
-    pub tile: Tile,
+    pub source: Source,
     pub replace: Option<usize>,
+    label: String,
+    crop: Region,
     anchor: Option<Pos2>,
 }
 
 impl Editor {
     pub fn new(source: Source, replace: Option<usize>, existing: Option<&Tile>) -> Self {
-        let mut tile = existing.cloned().unwrap_or_else(|| Tile {
-            label: source.title.chars().take(80).collect(),
-            source: source.clone(),
-            place: Region::FULL,
-            crop: Region::FULL,
-        });
-        tile.source = source;
         Self {
-            tile,
+            label: existing
+                .map(|tile| tile.label.clone())
+                .unwrap_or_else(|| source.title.chars().take(80).collect()),
+            crop: existing
+                .and_then(Tile::window)
+                .map_or(Region::FULL, |(_, crop)| crop),
+            source,
             replace,
             anchor: None,
         }
     }
 
+    pub fn tile(&self) -> Tile {
+        Tile {
+            label: self.label.clone(),
+            place: Region::FULL,
+            content: Content::Window {
+                source: self.source.clone(),
+                crop: self.crop,
+            },
+        }
+    }
+
     pub fn show(&mut self, ctx: &Context, t: Palette, pictures: &Pictures) -> Option<bool> {
         let mut apply = false;
-        let key = self.tile.source.key;
+        let key = self.source.key;
         let view = pictures.get(key);
         let image = view.image().filter(|f| f.pixels.size == f.window);
         let modal = Modal::new("crop".into())
@@ -93,12 +104,12 @@ impl Editor {
                 ui.horizontal(|ui| {
                     ui.label(pulse_ui::section("Tile name"));
                     ui.add(
-                        TextEdit::singleline(&mut self.tile.label)
+                        TextEdit::singleline(&mut self.label)
                             .char_limit(80)
                             .desired_width(ui.available_width() - 10.),
                     );
                 });
-                ui.add(Label::new(pulse_ui::small(t, &self.tile.source.title)).truncate());
+                ui.add(Label::new(pulse_ui::small(t, &self.source.title)).truncate());
                 let size = vec2(
                     ui.available_width(),
                     (ctx.content_rect().height() - 278.).clamp(100., 570.),
@@ -123,12 +134,12 @@ impl Editor {
                     if let (Some(start), Some(end)) = (self.anchor, response.interact_pointer_pos())
                         && let Some(region) = Region::selection(image, start, end)
                     {
-                        self.tile.crop = region;
+                        self.crop = region;
                     }
                     if response.drag_stopped() {
                         self.anchor = None;
                     }
-                    let area = self.tile.crop.within(image);
+                    let area = self.crop.within(image);
                     for rect in [
                         Rect::from_min_max(image.min, pos2(image.right(), area.top())),
                         Rect::from_min_max(pos2(image.left(), area.bottom()), image.max),
@@ -146,7 +157,7 @@ impl Editor {
                     );
                     ui.horizontal(|ui| {
                         ui.label("Drag over the live image to select a region.");
-                        if let Some(p) = self.tile.crop.pixels(frame.window, false) {
+                        if let Some(p) = self.crop.pixels(frame.window, false) {
                             valid = true;
                             pulse_ui::badge(
                                 ui,
@@ -175,7 +186,7 @@ impl Editor {
                 let mut cancel = false;
                 ui.horizontal(|ui| {
                     if ui.button("Whole window").clicked() {
-                        self.tile.crop = Region::FULL;
+                        self.crop = Region::FULL;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let label = if self.replace.is_some() {
@@ -183,7 +194,7 @@ impl Editor {
                         } else {
                             "Add tile"
                         };
-                        ui.add_enabled_ui(valid && !self.tile.label.trim().is_empty(), |ui| {
+                        ui.add_enabled_ui(valid && !self.label.trim().is_empty(), |ui| {
                             apply = pulse_ui::primary(ui, t, label).clicked();
                         });
                         cancel = ui.button("Cancel").clicked();

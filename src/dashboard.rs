@@ -1,15 +1,17 @@
 use crate::{
-    board::{Book, Layout as Board, MAX_TILES},
-    editor::Pictures,
-    feed::Feed,
+    board::{Book, Content, Layout as Board, MAX_TILES},
+    editor::{Editor, Pictures},
+    feed::{Feed, Targets},
     geometry::Region,
+    widget::{Monitor, Widget},
 };
 use pulse_ui::{Palette, egui::*};
 
 #[derive(Clone, Copy)]
 pub enum Action {
     Add,
-    Crop(usize),
+    AddWidget,
+    Edit(usize),
     Reconnect(usize),
     Duplicate(usize),
     Focus(usize),
@@ -27,10 +29,27 @@ struct Drag {
 pub struct Dashboard {
     pub selected: Option<usize>,
     pub paused: bool,
+    pub hidden: bool,
+    monitor: Monitor,
     drag: Option<Drag>,
 }
 
 impl Dashboard {
+    pub fn targets(&self, board: &Board, active: bool, editor: Option<&Editor>) -> Targets {
+        if self.hidden {
+            return Targets::new();
+        }
+        let mut targets = if active && !self.paused {
+            board.targets()
+        } else {
+            Targets::new()
+        };
+        if let Some(editor) = editor {
+            targets.push((editor.source.key, Region::FULL));
+        }
+        targets
+    }
+
     pub fn select(&mut self, index: Option<usize>) {
         self.selected = index;
         self.drag = None;
@@ -41,8 +60,13 @@ impl Dashboard {
             return None;
         }
         ctx.input_mut(|i| {
-            if i.consume_key(Modifiers::CTRL, Key::N) && board.tiles.len() < MAX_TILES {
-                return Some(Action::Add);
+            if board.tiles.len() < MAX_TILES {
+                if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::N) {
+                    return Some(Action::AddWidget);
+                }
+                if i.consume_key(Modifiers::CTRL, Key::N) {
+                    return Some(Action::Add);
+                }
             }
             if i.consume_key(Modifiers::CTRL, Key::G) {
                 board.grid(0);
@@ -52,7 +76,7 @@ impl Dashboard {
                 return Some(Action::Remove(n));
             }
             if i.consume_key(Modifiers::NONE, Key::Enter) {
-                return Some(Action::Crop(n));
+                return Some(Action::Edit(n));
             }
             if i.consume_key(Modifiers::CTRL, Key::D) && board.tiles.len() < MAX_TILES {
                 return Some(Action::Duplicate(n));
@@ -92,10 +116,15 @@ impl Dashboard {
             None
         };
         ui.horizontal(|ui| {
-            ui.heading("Dashboard");
+            ui.spacing_mut().button_padding.x = 8.;
+            if ui.available_width() < 710. {
+                ui.label(pulse_ui::section("Dashboard"));
+            } else {
+                ui.heading("Dashboard");
+            }
             let old = book.active;
             ComboBox::from_id_salt("layout")
-                .width(164.)
+                .width((ui.available_width() - 420.).clamp(104., 190.))
                 .selected_text(&book.current().name)
                 .truncate()
                 .show_ui(ui, |ui| {
@@ -104,21 +133,40 @@ impl Dashboard {
                     }
                 });
             if old != book.active {
+                action = None;
                 self.select((!book.current().tiles.is_empty()).then_some(0));
             }
             let board = book.current_mut();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(board.tiles.len() < MAX_TILES, |ui| {
-                    if pulse_ui::primary(ui, t, "+ Add tile")
+                    if pulse_ui::primary(ui, t, "+ Window")
                         .on_hover_text("Ctrl+N")
                         .clicked()
                     {
                         action = Some(Action::Add);
                     }
+                    if ui
+                        .button("+ Widget")
+                        .on_hover_text("Ctrl+Shift+N")
+                        .clicked()
+                    {
+                        action = Some(Action::AddWidget);
+                    }
                 });
                 if ui
-                    .button(if self.paused { "Resume" } else { "Pause" })
-                    .on_hover_text("Stop all dashboard captures")
+                    .button("Hide")
+                    .on_hover_text("Privacy curtain: hide everything and stop capture  (Ctrl+H)")
+                    .clicked()
+                {
+                    self.hidden = true;
+                    ui.ctx().request_repaint();
+                }
+                if ui
+                    .add_enabled(
+                        self.paused || board.tiles.iter().any(|tile| tile.window().is_some()),
+                        Button::new(if self.paused { "Resume" } else { "Pause" }),
+                    )
+                    .on_hover_text("Pause dashboard window feeds only. Widgets keep running.")
                     .clicked()
                 {
                     self.paused = !self.paused;
@@ -145,6 +193,10 @@ impl Dashboard {
                 });
             });
         });
+        if self.hidden {
+            return None;
+        }
+        let layout_id = book.active;
         let board = book.current_mut();
         if board.tiles.is_empty() {
             ui.add_space(42.);
@@ -152,12 +204,15 @@ impl Dashboard {
                 ui,
                 t,
                 "\u{e80a}",
-                "Watch multiple windows at once",
-                "Choose a window, drag a crop, then arrange its tile. Add multiple regions of the same window without extra captures.",
+                "Build a live dashboard",
+                "Crop a window or add a countdown, clock, system meter or styled note. Widgets work without capturing any windows.",
             );
             ui.vertical_centered(|ui| {
                 if pulse_ui::primary(ui, t, "Choose a window").clicked() {
                     action = Some(Action::Add);
+                }
+                if ui.button("Add a widget").clicked() {
+                    action = Some(Action::AddWidget);
                 }
             });
             return action;
@@ -182,29 +237,38 @@ impl Dashboard {
                 });
             ui.add_enabled_ui(self.selected.is_some(), |ui| {
                 let i = self.selected.unwrap_or(0);
+                let window = board.tiles[i].window().is_some();
                 if ui
-                    .button("Crop")
-                    .on_hover_text("Edit label and crop  (Enter)")
+                    .button(if window { "Crop" } else { "Edit" })
+                    .on_hover_text("Edit the selected tile  (Enter)")
                     .clicked()
                 {
-                    action = Some(Action::Crop(i));
+                    action = Some(Action::Edit(i));
                 }
-                if ui
-                    .button("Reconnect")
-                    .on_hover_text("Choose a replacement window")
-                    .clicked()
-                {
-                    action = Some(Action::Reconnect(i));
+                match &mut board.tiles[i].content {
+                    Content::Window { .. } => {
+                        if ui
+                            .button("Reconnect")
+                            .on_hover_text("Choose a replacement window")
+                            .clicked()
+                        {
+                            action = Some(Action::Reconnect(i));
+                        }
+                        if pulse_ui::glyph_button(ui, "\u{e8a1}", "Activate source").clicked() {
+                            action = Some(Action::Focus(i));
+                        }
+                    }
+                    Content::Widget {
+                        widget: Widget::Countdown(timer),
+                    } => timer.controls(ui),
+                    Content::Widget { .. } => {}
                 }
-                if pulse_ui::glyph_button(ui, "\u{e8a7}", "Another crop of this window  (Ctrl+D)")
-                    .clicked()
-                    && board.tiles.len() < MAX_TILES
-                {
-                    action = Some(Action::Duplicate(i));
-                }
-                if pulse_ui::glyph_button(ui, "\u{e8a1}", "Activate source").clicked() {
-                    action = Some(Action::Focus(i));
-                }
+                ui.add_enabled_ui(board.tiles.len() < MAX_TILES, |ui| {
+                    if pulse_ui::glyph_button(ui, "\u{e8a7}", "Duplicate tile  (Ctrl+D)").clicked()
+                    {
+                        action = Some(Action::Duplicate(i));
+                    }
+                });
                 if pulse_ui::glyph_button(ui, "\u{e74d}", "Remove tile  (Delete)").clicked() {
                     action = Some(Action::Remove(i));
                 }
@@ -232,6 +296,7 @@ impl Dashboard {
         let count = board.tiles.len();
         let mut reorder = None;
         for (i, tile) in board.tiles.iter_mut().enumerate() {
+            let window = tile.window().is_some();
             let bounds = tile.place.within(canvas).shrink(3.);
             let response = ui.interact(bounds, Id::new(("tile", i)), Sense::click_and_drag());
             let grip = Rect::from_min_max(bounds.max - vec2(24., 24.), bounds.max);
@@ -245,7 +310,11 @@ impl Dashboard {
                 self.selected = Some(i);
             }
             if response.double_clicked() {
-                action = Some(Action::Focus(i));
+                action = Some(if window {
+                    Action::Focus(i)
+                } else {
+                    Action::Edit(i)
+                });
             }
             if response.drag_started()
                 && let Some(origin) = ui.input(|input| input.pointer.press_origin())
@@ -272,11 +341,21 @@ impl Dashboard {
             response.context_menu(|ui| {
                 for (label, command) in [
                     ("Activate source", Action::Focus(i)),
-                    ("Edit crop and name", Action::Crop(i)),
+                    (
+                        if window {
+                            "Edit crop and name"
+                        } else {
+                            "Edit widget"
+                        },
+                        Action::Edit(i),
+                    ),
                     ("Connect another window", Action::Reconnect(i)),
-                    ("Duplicate region", Action::Duplicate(i)),
+                    ("Duplicate tile", Action::Duplicate(i)),
                     ("Remove tile…", Action::Remove(i)),
                 ] {
+                    if !window && matches!(command, Action::Focus(_) | Action::Reconnect(_)) {
+                        continue;
+                    }
                     let enabled = !matches!(command, Action::Duplicate(_)) || count < MAX_TILES;
                     if ui.add_enabled(enabled, Button::new(label)).clicked() {
                         action = Some(command);
@@ -291,12 +370,6 @@ impl Dashboard {
                     }
                 }
             });
-            let feed = pictures.get(tile.source.key);
-            let status = if self.paused { "Paused" } else { feed.label() };
-            response.on_hover_text(format!(
-                "{}\n{}\n{}",
-                tile.source.title, tile.source.app, status
-            ));
             let r = tile.place.within(canvas).shrink(3.);
             let painter = ui.painter().with_clip_rect(r);
             let selected = self.selected == Some(i);
@@ -305,10 +378,14 @@ impl Dashboard {
             let mut content = r.shrink(3.);
             if r.height() > 62. && r.width() > 70. {
                 let bar = Rect::from_min_size(r.min, vec2(r.width(), 29.));
-                let dot = if matches!(feed, Feed::Live(_)) && !self.paused {
-                    t.accent
-                } else {
-                    t.warning
+                let dot = match tile.window() {
+                    Some((source, _))
+                        if !self.paused && matches!(pictures.get(source.key), Feed::Live(_)) =>
+                    {
+                        t.accent
+                    }
+                    Some(_) => t.warning,
+                    None => t.series[0],
                 };
                 painter.circle_filled(bar.left_center() + vec2(13., 0.), 3.5, dot);
                 pulse_ui::text(
@@ -321,21 +398,42 @@ impl Dashboard {
                 );
                 content.min.y = bar.bottom();
             }
-            painter.rect_filled(content, 4, Color32::BLACK);
-            if self.paused || !pictures.paint(ui, content, tile) {
-                let message = if !self.paused && matches!(feed, Feed::Live(_)) {
-                    "Adjust crop"
-                } else {
-                    status
-                };
-                pulse_ui::text(
-                    ui,
-                    content.shrink(4.),
-                    message,
-                    pulse_ui::bold(13.),
-                    Color32::WHITE,
-                    Align::Center,
-                );
+            match &mut tile.content {
+                Content::Window { source, crop } => {
+                    let feed = pictures.get(source.key);
+                    let status = if self.paused { "Paused" } else { feed.label() };
+                    response.on_hover_text(format!("{}\n{}\n{}", source.title, source.app, status));
+                    painter.rect_filled(content, 4, Color32::BLACK);
+                    if self.paused || !pictures.paint(ui, content, source.key, *crop) {
+                        let message = if !self.paused && matches!(feed, Feed::Live(_)) {
+                            "Adjust crop"
+                        } else {
+                            status
+                        };
+                        pulse_ui::text(
+                            ui,
+                            content.shrink(4.),
+                            message,
+                            pulse_ui::bold(13.),
+                            Color32::WHITE,
+                            Align::Center,
+                        );
+                    }
+                }
+                Content::Widget { widget } => {
+                    response.on_hover_text(format!("{}  ·  Double-click to edit", widget.kind()));
+                    painter.rect_filled(content, 4, t.base);
+                    let rect = content.shrink(6.);
+                    if rect.width() > 24. && rect.height() > 12. {
+                        let mut child = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt(("widget", layout_id, i))
+                                .max_rect(rect),
+                        );
+                        child.set_clip_rect(child.clip_rect().intersect(rect));
+                        widget.show(&mut child, t, &mut self.monitor);
+                    }
+                }
             }
             painter.rect_stroke(
                 r,
@@ -360,7 +458,7 @@ impl Dashboard {
             board.tiles.insert(to, tile);
             self.select(Some(to));
         }
-        ui.add(Label::new(pulse_ui::small(t, format!("{count} / {MAX_TILES} tiles    ·    Drag to move    ·    Pull a corner to resize    ·    Double-click to activate"))).truncate());
+        ui.add(Label::new(pulse_ui::small(t, format!("{count} / {MAX_TILES} tiles  ·  Drag to move  ·  Pull a corner to resize  ·  Double-click to activate a window or edit a widget"))).truncate());
         action
     }
 }

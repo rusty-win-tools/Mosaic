@@ -45,6 +45,16 @@ fn created(pid: u32) -> Option<u64> {
     }
 }
 
+fn private_stage_window(window: HWND) -> bool {
+    const PRIVATE: *const u16 = windows_sys::core::w!("RustyStage.Private");
+    unsafe {
+        // Also exclude dialogs owned by the private console, such as its script picker.
+        let owner = GetAncestor(window, GA_ROOTOWNER);
+        !GetPropW(window, PRIVATE).is_null()
+            || (owner != window && !owner.is_null() && !GetPropW(owner, PRIVATE).is_null())
+    }
+}
+
 impl Key {
     fn identify(window: HWND) -> Option<Self> {
         unsafe {
@@ -52,6 +62,7 @@ impl Key {
             let tid = GetWindowThreadProcessId(window, &mut pid);
             if tid == 0
                 || pid == std::process::id()
+                || private_stage_window(window)
                 || window == GetShellWindow()
                 || window == GetDesktopWindow()
                 || GetAncestor(window, GA_ROOT) != window

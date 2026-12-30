@@ -15,7 +15,8 @@ windows = { version = "0.61.3", features = [
     "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
 ] }
 windows-sys = { version = "0.61", features = [
-    "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dwm", "Win32_System_SystemInformation", "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [build-dependencies]

@@ -8,12 +8,12 @@ mod geometry;
 mod source;
 mod storage;
 mod wgc;
+mod widget;
 
-use board::{Book, MAX_LAYOUTS};
+use board::{Book, Content, MAX_LAYOUTS};
 use dashboard::{Action, Dashboard};
 use editor::{Editor, Pictures};
-use feed::{Feeds, Targets, Worker};
-use geometry::Region;
+use feed::{Feeds, Worker};
 use pulse_ui::{Latest, Palette, Shell, eframe, egui::*};
 use source::Picker;
 use std::sync::Arc;
@@ -33,6 +33,7 @@ enum Edit {
 enum Dialog {
     Pick(Picker),
     Crop(Editor),
+    Widget(widget::Settings),
     Layout(Edit, String),
     RemoveTile(usize),
     RemoveLayout(usize),
@@ -81,19 +82,25 @@ impl App {
         let board = self.storage.book.current();
         self.dialog = match action {
             Action::Add => Some(Dialog::Pick(Picker::new(ctx, None))),
+            Action::AddWidget => Some(Dialog::Widget(widget::Settings::default())),
             Action::Reconnect(i) => Some(Dialog::Pick(Picker::new(ctx, Some(i)))),
-            Action::Crop(i) | Action::Duplicate(i) => {
+            Action::Edit(i) | Action::Duplicate(i) => {
                 let tile = &board.tiles[i];
-                let replace = matches!(action, Action::Crop(_)).then_some(i);
-                Some(Dialog::Crop(Editor::new(
-                    tile.source.clone(),
-                    replace,
-                    Some(tile),
-                )))
+                let replace = matches!(action, Action::Edit(_)).then_some(i);
+                Some(match &tile.content {
+                    Content::Window { source, .. } => {
+                        Dialog::Crop(Editor::new(source.clone(), replace, Some(tile)))
+                    }
+                    Content::Widget { widget } => {
+                        Dialog::Widget(widget::Settings::edit(widget, &tile.label, replace))
+                    }
+                })
             }
             Action::Remove(i) => Some(Dialog::RemoveTile(i)),
             Action::Focus(i) => {
-                if !board.tiles[i].source.key.activate() {
+                if let Some((source, _)) = board.tiles[i].window()
+                    && !source.key.activate()
+                {
                     self.shell
                         .notice("Cannot activate the source. Restore it or reconnect the tile.");
                 }
@@ -112,7 +119,7 @@ impl App {
                 }
             });
         });
-        ui.label(pulse_ui::small(t, "Saved automatically on this PC. Reconnect closed sources to keep their crops and positions."));
+        ui.label(pulse_ui::small(t, "Windows, widgets and notes save automatically on this PC. Reconnect closed sources to keep their crops and positions."));
         ScrollArea::vertical().show(ui, |ui| {
             for (i, layout) in book.layouts.iter().enumerate() {
                 ui.push_id(i, |ui| {
@@ -202,17 +209,18 @@ impl App {
             Dialog::Crop(editor) => {
                 let decision = editor.show(ctx, t, &self.pictures);
                 if decision == Some(true) {
-                    let board = book.current_mut();
-                    let tile = editor.tile.clone();
-                    let i = if let Some(i) = editor.replace {
-                        board.tiles[i] = tile;
-                        i
-                    } else {
-                        board.push(tile)
-                    };
+                    let i = book.current_mut().commit(editor.tile(), editor.replace);
                     self.dashboard.select(Some(i));
                 }
                 decision.is_some()
+            }
+            Dialog::Widget(settings) => {
+                let (close, tile) = settings.show(ctx, t);
+                if let Some(tile) = tile {
+                    let i = book.current_mut().commit(tile, settings.replace);
+                    self.dashboard.select(Some(i));
+                }
+                close
             }
             Dialog::Layout(kind, name) => {
                 let mut open = None;
@@ -223,11 +231,15 @@ impl App {
                 close
             }
             Dialog::RemoveTile(i) => {
-                let label = book.current().tiles[*i].label.clone();
+                let tile = &book.current().tiles[*i];
+                let detail = if tile.window().is_some() {
+                    "The source window stays open."
+                } else {
+                    "This removes the widget and its saved contents."
+                };
+                let message = format!("Remove “{}” from this layout? {detail}", tile.label);
                 pulse_ui::dialog(ctx, t, "Remove tile?", |ui| {
-                    ui.label(format!(
-                        "Remove “{label}” from this layout? The source window stays open."
-                    ));
+                    ui.label(message);
                     confirmation(ui, t, || {
                         book.current_mut().remove(*i);
                         self.dashboard.select(None);
@@ -322,14 +334,21 @@ fn guide(ui: &mut Ui, t: Palette) {
     ScrollArea::vertical().show(ui, |ui| {
         pulse_ui::panel(ui, t, |ui| {
             ui.label(pulse_ui::section("Live regions"));
-            ui.label("Add a tile and drag over its source image. Duplicate it for another crop. Drag tiles to move, pull the lower-right grip to resize, or use Grid to arrange them all.");
+            ui.label("Choose + Window and drag over its source image. Duplicate it for another crop. Drag tiles to move, pull the lower-right grip to resize, or use Grid to arrange them all.");
             ui.label("Double-click to activate the source. Right-click for more actions. Select an obscured tile from the tile list. Reconnect when a window closes.");
             ui.label(pulse_ui::small(t, "Only chosen windows are captured. Protected windows may appear black. Pause stops dashboard capture; editing a tile still previews its selected source."));
         });
         pulse_ui::panel(ui, t, |ui| {
+            ui.label(pulse_ui::section("Widgets & privacy"));
+            ui.label("Choose + Widget to add a countdown, clock, system load or styled note. Double-click a widget to edit. Start, pause or reset a countdown on its tile or in the selection toolbar. Timers keep counting across layout switches and restarts.");
+            ui.label("Notes are saved as plain text. Dashboard labels, notes, previews and settings can all appear in a screen share. Use Hide (Ctrl+H) to hide the entire app contents and stop capture until you reveal it again. Pause only stops window feeds.");
+        });
+        pulse_ui::panel(ui, t, |ui| {
             ui.label(pulse_ui::section("Keyboard"));
             for (keys, action) in [
-                ("Ctrl+N / Ctrl+D", "Add a tile / duplicate the selection"),
+                ("Ctrl+N / Ctrl+Shift+N", "Add a window / add a widget"),
+                ("Ctrl+D", "Duplicate the selected tile"),
+                ("Ctrl+H", "Hide / reveal Mosaic contents"),
                 ("Ctrl+G", "Automatic grid"),
                 ("Arrows / Shift+Arrows", "Move / resize the selected tile"),
                 ("Enter / Delete", "Edit / remove the selected tile"),
@@ -343,6 +362,57 @@ fn guide(ui: &mut Ui, t: Palette) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        // Holding the shortcut must not reveal a dashboard we just hid.
+        if ctx.input_mut(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Key {
+                        key: Key::H,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            }) && i.consume_key(Modifiers::CTRL, Key::H)
+        }) {
+            self.dashboard.hidden = !self.dashboard.hidden;
+        }
+        if self.dashboard.hidden {
+            self.incoming.take();
+            self.pictures = Pictures::default();
+            let t = self.shell.t;
+            pulse_ui::body(t).show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.5 - 72.).max(0.));
+                    ui.heading("Mosaic hidden");
+                    ui.label("Capture is stopped. Running timers continue.");
+                    if pulse_ui::primary(ui, t, "Reveal   Ctrl+H").clicked() {
+                        self.dashboard.hidden = false;
+                        ctx.request_repaint();
+                    }
+                });
+            });
+        } else {
+            self.content(ctx);
+        }
+        if let Ok(worker) = &mut self.worker {
+            let editor = match &self.dialog {
+                Some(Dialog::Crop(editor)) => Some(editor),
+                _ => None,
+            };
+            worker.submit(
+                (),
+                self.dashboard
+                    .targets(self.storage.book.current(), self.page == 0, editor),
+            );
+        }
+        self.storage.autosave(ctx);
+    }
+}
+
+impl App {
+    fn content(&mut self, ctx: &Context) {
         if let Some(feeds) = self.incoming.take() {
             self.pictures.update(ctx, feeds);
         }
@@ -354,7 +424,7 @@ impl eframe::App for App {
                 ("\u{e8a9}", "Layouts"),
                 ("\u{e897}", "Guide"),
             ],
-            "Ctrl+N   Add tile\nCtrl+G   Arrange grid",
+            "Ctrl+Shift+N   Widget\nCtrl+H   Hide all",
         );
         let t = self.shell.t;
         pulse_ui::body(t).show(ctx, |ui| {
@@ -378,25 +448,9 @@ impl eframe::App for App {
                 _ => guide(ui, t),
             }
         });
-        self.show_dialog(ctx);
-        if let Ok(worker) = &mut self.worker {
-            let mut targets = Targets::new();
-            if self.page == 0 && !self.dashboard.paused {
-                targets.extend(
-                    self.storage
-                        .book
-                        .current()
-                        .tiles
-                        .iter()
-                        .map(|tile| (tile.source.key, tile.crop)),
-                );
-            }
-            if let Some(Dialog::Crop(editor)) = &self.dialog {
-                targets.push((editor.tile.source.key, Region::FULL));
-            }
-            worker.submit((), targets);
+        if !self.dashboard.hidden {
+            self.show_dialog(ctx);
+            self.shell.finish(ctx);
         }
-        self.storage.autosave(ctx);
-        self.shell.finish(ctx);
     }
 }
