@@ -1,10 +1,23 @@
-![Rusty Mosaic](docs/images/banner.svg)
+<p align="center"><img src="docs/images/banner.svg" width="100%" alt="Rusty Mosaic: Arrange live regions from different windows"></p>
+<h1 align="center"><img src="docs/images/icon.svg" width="40" height="40" align="middle" alt=""> Rusty Mosaic</h1>
+<p align="center"><a href="#windows-downloads">Install</a> &middot; <a href="#make-a-dashboard">Make a dashboard</a> &middot; <a href="#privacy-and-limits">Privacy</a> &middot; <a href="#build">Build</a> &middot; <a href="https://github.com/rusty-win-tools/Mosaic/blob/main/docs/images/icon.ico?raw=true">Windows icon</a></p>
 
-# Rusty Mosaic
+Watch a chart or build log alongside your own clock, countdown, system meters and notes. Mosaic is a local, interactive dashboard.
 
-[Download Mosaic for Windows x64 or ARM64](https://github.com/rusty-win-tools/Mosaic/releases/latest)
+## Windows downloads
 
-Watch a chart or build log alongside your own clock, countdown, system meters and notes. Mosaic is a local, interactive dashboard. Extract the release and run `Mosaic.exe`.
+Sign in to GitHub with access to this repository. Check **Settings > System > About > System type** if you're unsure which file to use.
+
+| Your PC | Installer | Portable |
+| --- | --- | --- |
+| Intel or AMD (x64) | [Install x64](https://github.com/rusty-win-tools/Mosaic/releases/latest/download/Mosaic-windows-x64.msi) | [x64 ZIP](https://github.com/rusty-win-tools/Mosaic/releases/latest/download/Mosaic-windows-x64.zip) |
+| Windows on Arm (ARM64) | [Install ARM64](https://github.com/rusty-win-tools/Mosaic/releases/latest/download/Mosaic-windows-arm64.msi) | [ARM64 ZIP](https://github.com/rusty-win-tools/Mosaic/releases/latest/download/Mosaic-windows-arm64.zip) |
+
+- **Installer:** Close the app before updating. Run the MSI, then open **Rusty Mosaic** from Start. It installs for your account only. Uninstall in **Settings > Apps** without removing your data or portable copies.
+- **Portable:** Extract the ZIP to a folder and run `Mosaic.exe`. No setup is required.
+
+The [latest release](https://github.com/rusty-win-tools/Mosaic/releases/latest) includes standalone executables and checksums.
+To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt` (portable files) or `MSI-SHA256SUMS.txt` (installers).
 
 ## Make a dashboard
 
@@ -54,3 +67,16 @@ cargo run --locked
 ```
 
 Tests cover legacy and mixed layouts, capture eligibility, countdown persistence, clock formatting, CPU intervals, rich notes, synthetic geometry and an in-memory D3D11 texture, not desktop content.
+
+### Build the Windows installer
+
+From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newer:
+
+```powershell
+.\release.ps1 -Architecture x64
+.\installer\build.ps1 -Architecture x64
+```
+
+Use `arm64` in both commands for Windows on Arm. The installer script restores WiX 5.0.2
+in a temporary folder and checks the packaged executable against the ZIP before writing
+the MSI to `dist`.
