@@ -17,7 +17,7 @@ Sign in to GitHub with access to this repository. Check **Settings > System > Ab
 - **Portable:** Extract the ZIP to a folder and run `Mosaic.exe`. No setup is required.
 
 The [latest release](https://github.com/rusty-win-tools/Mosaic/releases/latest) includes standalone executables and checksums.
-To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt` (portable files) or `MSI-SHA256SUMS.txt` (installers).
+To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt`.
 
 ## Make a dashboard
 
@@ -55,6 +55,16 @@ Select **+ Widget**, choose a type, configure it and click **Add widget**. All w
 - Windows Graphics Capture targets individual windows, not the desktop. Windows may mark them with a capture border. No screen-grab fallback, recording, audio, upload or telemetry is used. A source can change what it shows, including when switching browser tabs.
 - Layouts autosave to `%LOCALAPPDATA%\Mosaic\layouts.json`. This includes **plain-text notes**, widget settings, countdown state, titles, executable names, labels, geometry and window/process identities, **not images**. Do not store secrets in notes. Reopening restores the last layout and checks the window handle, thread, PID and process creation time; Mosaic does not search for similar titles. Earlier window-only layouts open directly. To return to an older Mosaic version, keep a backup and remove widgets from all layouts first. If the file is unreadable, saving is disabled to preserve it. Close Mosaic and move it aside to reset.
 - Requires Windows 10 version 1903 or later with Windows Graphics Capture and D3D11; current Windows 11 is recommended. Protected content or unsupported windows can be unavailable or black. SDR only. Each source uses a bounded two-frame pool and a shared cropped GPU readback for its regions, sampled up to 10 times per second. Maximum 8192 pixels per side and 24 million aggregate source pixels; shrink large source windows if needed.
+
+## Worksets and offline guide
+
+Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
+saved worksets and the built-in guide. Press Enter to open the first matching page.
+Choose **Build**, add pages in the order you use them, rearrange the steps and
+save a named workset. Reopen it under **Saved** and choose a step to go there.
+Press **Ctrl+Alt+J** again to pick up at the next step. A step changes the view;
+it never automatically runs a command. Up to 24 worksets are stored locally in
+`worksets.txt` alongside appearance settings.
 
 ## Build
 
