@@ -103,64 +103,72 @@ public sealed partial class MainWindow
 
     private void DrawCanvas(Dashboard data)
     {
-        var canvas = new Canvas { MinWidth = 480 };
+        int columns = data.Columns is > 0 ? data.Columns.Value : (int)Math.Ceiling(Math.Sqrt(data.Tiles.Length));
+        int rows = (int)Math.Ceiling((double)data.Tiles.Length / columns);
+        var canvas = new Canvas { MinHeight = data.Columns == null ? 460 : rows * 178 };
+        canvas.Height = Math.Max(canvas.MinHeight, boardViewport.ActualHeight);
         var tiles = new List<Border>();
         selectedTile = Math.Clamp(selectedTile, 0, data.Tiles.Length - 1);
         var picker = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(picker, "Select a tile, including covered tiles");
         for (int i = 0; i < data.Tiles.Length; i++) picker.Items.Add($"{i + 1} · {data.Tiles[i].Label}");
         picker.SelectedIndex = selectedTile;
-        var commands = Line();
+        var commands = RustyUi.Toolbar();
+        void Highlight()
+        {
+            for (int i = 0; i < tiles.Count; i++)
+            {
+                tiles[i].BorderThickness = new(i == selectedTile ? 2 : 1);
+                if (i == selectedTile) tiles[i].BorderBrush = (Brush)Application.Current.Resources["PreviewAccent"];
+                else tiles[i].ClearValue(Border.BorderBrushProperty);
+                AutomationProperties.SetItemStatus(tiles[i], i == selectedTile ? "Selected" : "");
+            }
+        }
         void Select(int index)
         {
             if (index < 0) return;
             selectedTile = index;
             if (picker.SelectedIndex != index) { picker.SelectedIndex = index; return; }
-            for (int i = 0; i < tiles.Count; i++)
-            {
-                tiles[i].BorderThickness = new(i == index ? 2 : 1);
-                if (i == index) tiles[i].BorderBrush = (Brush)Application.Current.Resources["PreviewAccent"];
-                else tiles[i].ClearValue(Border.BorderBrushProperty);
-            }
+            Highlight();
             commands.Children.Clear();
             var tile = data.Tiles[index];
+            void Tool(string glyph, string name, Func<Task> action)
+            {
+                var button = IconButton(glyph, name);
+                button.Click += async (_, _) => await GuardAsync(action);
+                commands.Children.Add(button);
+            }
             commands.Children.Add(ActionButton(tile.Kind == "Window" ? "Crop / reconnect" : "Edit", () => BeginEdit(index)));
             if (tile.Kind == "Countdown")
             {
                 commands.Children.Add(ActionButton("Start / pause", () => ChangeTile(data, index, "toggle")));
                 commands.Children.Add(ActionButton("Reset", () => ChangeTile(data, index, "reset")));
             }
-            if (data.Tiles.Length < 12)
-                commands.Children.Add(ActionButton("Duplicate", () => ChangeTile(data, index, "duplicate")));
+            if (data.Tiles.Length < 12) Tool("\uE8C8", "Duplicate tile (Ctrl+D)", () => ChangeTile(data, index, "duplicate"));
             if (index < data.Tiles.Length - 1)
                 commands.Children.Add(ActionButton("To front", () => ChangeTile(data, index, "front")));
             if (index > 0) commands.Children.Add(ActionButton("To back", () => ChangeTile(data, index, "back")));
-            commands.Children.Add(ActionButton("Remove…", () => RemoveSelected(data)));
+            Tool("\uE74D", "Remove tile… (Delete)", () => RemoveSelected(data));
         }
         picker.SelectionChanged += (_, _) => Select(picker.SelectedIndex);
-        var tools = new ScrollViewer
-        {
-            Content = commands, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled, MaxWidth = 575
-        };
-        dashboard.Children.Add(Row(new FontIcon { Glyph = "\uECA5" }, picker, tools));
-        dashboard.Children.Add(Caption("Drag a title to move · pull its corner to resize · arrows move, Shift+arrows resize · Grid resets placement"));
+        var target = Row(new FontIcon { Glyph = "\uECA5", FontSize = 16 }, picker, new Grid());
+        dashboard.Children.Add(RustyUi.Pair(target, commands, 676, .5));
+        dashboard.Children.Add(Hint($"{data.Tiles.Length} of 12 tiles  ·  Drag a title or use arrows to move  ·  Pull a corner or use Shift+arrows to resize  ·  Grid resets placement"));
         for (int i = 0; i < data.Tiles.Length; i++)
         {
             int id = i;
             var tile = CreateTile(data, id, canvas, () => Select(id));
+            AutomationProperties.SetName(tile, $"{id + 1}. {data.Tiles[id].Label} · {data.Tiles[id].Kind}");
             tiles.Add(tile);
             canvas.Children.Add(tile);
         }
         Select(selectedTile);
-        int columns = data.Columns is > 0 ? data.Columns.Value : (int)Math.Ceiling(Math.Sqrt(data.Tiles.Length));
-        int rows = (int)Math.Ceiling((double)data.Tiles.Length / columns);
-        canvas.Height = Math.Max(data.Columns == null ? 460 : rows * 185, Root.ActualHeight - 318);
+        canvas.ActualThemeChanged += (_, _) => Highlight();
         canvas.SizeChanged += (_, _) =>
         {
             for (int i = 0; i < tiles.Count; i++) PutTile(canvas, tiles[i], data.Tiles[i].Place);
         };
-        dashboard.Children.Add(canvas);
+        boardViewport.Content = canvas;
     }
 
     private static void PutTile(Canvas canvas, Border card, Crop bounds)
@@ -176,15 +184,15 @@ public sealed partial class MainWindow
 
     private void EnableDragging(Dashboard data, Canvas canvas, Border card, Grid cell, Grid header, int index, Action select)
     {
-        var grip = new Border
-        {
-            Child = new FontIcon { Glyph = "\uE74B", FontSize = 13 },
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
-            Background = (Brush)Application.Current.Resources["PreviewTint"], Width = 22, Height = 22, CornerRadius = new(4)
-        };
+        var grip = RustyUi.Inset(new FontIcon { Glyph = "\uE74B", FontSize = 12 });
+        grip.Padding = new(0);
+        grip.Width = grip.Height = 19;
+        grip.CornerRadius = new(4);
+        grip.HorizontalAlignment = HorizontalAlignment.Right;
+        grip.VerticalAlignment = VerticalAlignment.Bottom;
         Grid.SetRowSpan(grip, 2);
         cell.Children.Add(grip);
-        ToolTipService.SetToolTip(grip, "Resize tile");
+        ToolTipService.SetToolTip(grip, "Resize tile (Shift+arrows)");
         DragFrom(header, false);
         DragFrom(grip, true);
 
@@ -196,7 +204,8 @@ public sealed partial class MainWindow
             handle.PointerPressed += (_, e) =>
             {
                 if (hidden || saving || !viewing || !ReferenceEquals(book, data) || origin != null) return;
-                var p = e.GetCurrentPoint(canvas);
+                // Selecting a tile can wrap the toolbar and move the canvas under the pointer.
+                var p = e.GetCurrentPoint(Root);
                 if (!p.Properties.IsLeftButtonPressed || !handle.CapturePointer(e.Pointer)) return;
                 select();
                 pointer = e.Pointer.PointerId;
@@ -208,7 +217,7 @@ public sealed partial class MainWindow
             handle.PointerMoved += (_, e) =>
             {
                 if (origin is not Point start || e.Pointer.PointerId != pointer) return;
-                var (dx, dy) = Delta(e.GetCurrentPoint(canvas).Position, start);
+                var (dx, dy) = Delta(e.GetCurrentPoint(Root).Position, start);
                 double Snap(double n) => data.Snap ? Math.Round(n * 20, MidpointRounding.AwayFromZero) / 20 : n;
                 double w = original.Right - original.Left, h = original.Bottom - original.Top;
                 double x = Math.Clamp(Snap(original.Left + dx), 0, Math.Max(0, 1 - w));
@@ -222,7 +231,7 @@ public sealed partial class MainWindow
             handle.PointerReleased += async (_, e) =>
             {
                 if (origin is not Point start || e.Pointer.PointerId != pointer) return;
-                var end = e.GetCurrentPoint(canvas).Position;
+                var end = e.GetCurrentPoint(Root).Position;
                 origin = null;
                 handle.ReleasePointerCapture(e.Pointer);
                 var (dx, dy) = Delta(end, start);

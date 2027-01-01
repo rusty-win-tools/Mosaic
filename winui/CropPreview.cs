@@ -28,8 +28,10 @@ public sealed partial class MainWindow
         canvas.Children.Add(selection);
         var frame = new Viewbox { Child = canvas, Stretch = Stretch.Uniform, Height = 280, Visibility = Visibility.Collapsed };
         const string instructions = "Review a frame or a live view to drag a crop, or set edges below.";
-        var message = Wrap(instructions);
-        var details = Caption("");
+        var message = Hint(instructions);
+        var details = Hint("");
+        details.Visibility = Visibility.Collapsed;
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(details, FontNumeralAlignment.Tabular);
         Point? anchor = null;
         int token = 0;
         int width = 0, height = 0;
@@ -47,6 +49,7 @@ public sealed partial class MainWindow
             picture.Source = null;
             frame.Visibility = Visibility.Collapsed;
             message.Text = instructions;
+            details.Visibility = Visibility.Collapsed;
             details.Text = "";
         }
         async Task Stop()
@@ -59,6 +62,7 @@ public sealed partial class MainWindow
         stopCrop = Stop;
         void Draw(double left, double top, double right, double bottom)
         {
+            details.Visibility = Visibility.Visible;
             selection.Visibility = ShowIf(left < right && top < bottom);
             if (selection.Visibility == Visibility.Collapsed)
             {
@@ -185,7 +189,12 @@ public sealed partial class MainWindow
             refresh.Start();
             await Read();
         }
-        return Stack(Line(ActionButton("Preview frame…", () => Begin(false)),
+        var panel = Stack(RustyUi.Toolbar(ActionButton("Preview frame…", () => Begin(false)),
             ActionButton("Live preview…", () => Begin(true)), ActionButton("Stop and clear", Stop)), message, frame, details);
+        panel.SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width > 0) frame.Height = Math.Clamp(args.NewSize.Width * .62, 216, 356);
+        };
+        return panel;
     }
 }
