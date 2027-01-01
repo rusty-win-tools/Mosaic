@@ -63,6 +63,13 @@ Select **+ Widget**, choose a type, configure it and click **Add widget**. All w
 - Layouts autosave to `%LOCALAPPDATA%\Rusty\Mosaic.WinUI\layouts.json`. This includes **plain-text notes**, widget settings, countdown state, titles, executable names, labels, geometry and window/process identities, **not images**. Do not store secrets in notes. Reopening restores the last layout and checks the window handle, thread, PID and process creation time; Mosaic does not search for similar titles. Earlier window-only layouts open directly. To return to an older Mosaic version, keep a backup and remove widgets from all layouts first. If the file is unreadable, saving is disabled to preserve it. Close Mosaic and move it aside to reset.
 - Requires Windows 10 version 1903 or later with Windows Graphics Capture and D3D11; current Windows 11 is recommended. Protected content or unsupported windows can be unavailable or black. SDR only. Each source uses a bounded two-frame pool and a shared cropped GPU readback for its regions, sampled up to 10 times per second. Maximum 8192 pixels per side and 24 million aggregate source pixels; shrink large source windows if needed.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
