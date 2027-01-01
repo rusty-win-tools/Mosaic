@@ -24,7 +24,10 @@ public sealed partial class MainWindow
     private static readonly JsonSerializerOptions MosaicJson = new() { PropertyNameCaseInsensitive = true };
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly StackPanel dashboard = Stack();
+    private readonly ScrollViewer boardViewport = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly StackPanel editor = Stack();
+    private readonly ScrollViewer studioViewport = new();
+    private readonly Border studioFooter = new();
     private readonly StackPanel layouts = Stack();
     private readonly Dictionary<int, FeedView> feeds = [];
     private readonly List<Action> clocks = [];
@@ -53,16 +56,31 @@ public sealed partial class MainWindow
         return stack;
     }
 
-    private static StackPanel Line(params UIElement[] children)
+    private static StackPanel Lines(params UIElement[] children)
     {
         var line = Stack(children);
-        line.Orientation = Orientation.Horizontal;
-        line.Spacing = 8;
+        line.Spacing = 4;
         return line;
     }
 
     private static TextBlock Wrap(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
-    private static TextBlock ValueLabel() => new() { FontSize = 25, TextWrapping = TextWrapping.Wrap };
+    private static TextBlock Hint(string text)
+    {
+        var hint = Caption(text);
+        hint.TextWrapping = TextWrapping.Wrap;
+        hint.TextTrimming = TextTrimming.None;
+        return hint;
+    }
+
+    private static TextBlock Readout(StackPanel parent)
+    {
+        var value = new TextBlock { FontSize = 23, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(value, FontNumeralAlignment.Tabular);
+        parent.Children.Add(new Viewbox { Child = value, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Left, MaxHeight = 38 });
+        return value;
+    }
+
     private static Dashboard Parse(JsonElement element) =>
         element.Deserialize<Dashboard>(MosaicJson) ?? throw new InvalidOperationException("Reopen the dashboard.");
 
@@ -73,7 +91,8 @@ public sealed partial class MainWindow
         playback.Click += async (_, _) => await GuardAsync(Toggle);
         reveal = ActionButton("Reveal Mosaic · Ctrl+H", Privacy, true);
         reveal.HorizontalAlignment = HorizontalAlignment.Center;
-        var message = Stack(Heading("Mosaic hidden"), Caption("Running countdowns continue. Reveal does not restart capture."), reveal);
+        var message = Stack(Heading("Mosaic hidden"), Hint("Running countdowns continue. Reveal does not restart capture."), reveal);
+        message.Padding = new(20);
         message.RequestedTheme = ElementTheme.Dark;
         message.HorizontalAlignment = HorizontalAlignment.Center;
         message.VerticalAlignment = VerticalAlignment.Center;
@@ -94,13 +113,33 @@ public sealed partial class MainWindow
             if (hostIndex == 0 && worksets.Destination == null && !hidden) await GuardAsync(OpenDashboard);
         };
         BoardShortcuts();
-        Button Hide() => ActionButton("Hide", Privacy);
+        Button Hide()
+        {
+            var hide = ActionButton("Hide", Privacy);
+            ToolTipService.SetToolTip(hide, "Hide Mosaic and stop capture (Ctrl+H)");
+            return hide;
+        }
+        dashboard.Spacing = 8;
         dashboard.Children.Add(Caption("Opening saved layouts…"));
         dashboard.Children.Add(ActionButton("Retry opening layouts", OpenDashboard));
-        AddPage("Dashboard", "\uE80A", new ScrollViewer { Content = dashboard }, OpenDashboard,
-            Line(Hide(), playback, ActionButton("+ Window", () => BeginEdit(null), true),
+        var board = new Grid { RowSpacing = 8, Children = { dashboard, boardViewport } };
+        board.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        board.RowDefinitions.Add(new RowDefinition());
+        Grid.SetRow(boardViewport, 1);
+        AutomationProperties.SetName(boardViewport, "Dashboard tiles");
+        boardViewport.SizeChanged += (_, args) =>
+        {
+            if (boardViewport.Content is Canvas canvas) canvas.Height = Math.Max(canvas.MinHeight, args.NewSize.Height);
+        };
+        AddPage("Dashboard", "\uE80A", board, OpenDashboard,
+            RustyUi.Toolbar(Hide(), playback, ActionButton("+ Window", () => BeginEdit(null), true),
                 ActionButton("+ Widget", () => BeginEdit(null, "Clock"))));
-        AddPage("Tile studio", "\uE70F", new ScrollViewer { Content = editor }, Studio, Hide());
+        studioViewport.Content = editor;
+        var studio = new Grid { RowSpacing = 10, Children = { studioViewport, studioFooter } };
+        studio.RowDefinitions.Add(new RowDefinition());
+        studio.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(studioFooter, 1);
+        AddPage("Tile studio", "\uE70F", studio, Studio, Hide());
         AddPage("Layouts", "\uE8A9", new ScrollViewer { Content = layouts }, Layouts, Hide());
     }
 
@@ -246,6 +285,7 @@ public sealed partial class MainWindow
         feeds.Clear();
         meters.Clear();
         dashboard.Children.Clear();
+        boardViewport.Content = null;
         playback.Content = data.Running ? "Pause feeds" : "Start feeds…";
         playback.Visibility = ShowIf(data.Tiles.Any(t => t.Connected != null));
         var columns = new ComboBox { Width = 135 };
@@ -255,18 +295,24 @@ public sealed partial class MainWindow
         columns.SelectionChanged += async (_, _) =>
             await GuardAsync(() => BoardCommit(new { op = "grid", revision = data.Revision, columns = columns.SelectedIndex == 5 ? (int?)null : columns.SelectedIndex }));
         var snap = new CheckBox { Content = "Snap 5%", IsChecked = data.Snap };
+        ToolTipService.SetToolTip(snap, "Snap tile movement and resizing to 5% steps");
         snap.Click += async (_, _) => await GuardAsync(() => BoardCommit(new { op = "snap", snap = snap.IsChecked, revision = data.Revision }));
         var layout = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(layout, "Active dashboard");
         foreach (var name in data.Layouts) layout.Items.Add(name);
         layout.SelectedIndex = data.Active;
         layout.SelectionChanged += async (_, _) => await GuardAsync(() => BoardCommit(new { op = "open", index = layout.SelectedIndex, revision = data.Revision }));
-        dashboard.Children.Add(Row(new FontIcon { Glyph = "\uE8A9" }, layout, Line(snap, columns)));
+        dashboard.Children.Add(Row(new FontIcon { Glyph = "\uE8A9", FontSize = 16 }, layout, RustyUi.Toolbar(snap, columns)));
         if (data.Tiles.Length == 0)
         {
-            dashboard.Children.Add(Card(Stack(Heading("Build a dashboard"),
-                Wrap("Add a region of a window, a clock, a countdown, CPU and memory meters, or a note. Window feeds start only when you choose Start feeds."),
-                ActionButton("Choose a tile", () => BeginEdit(null), true))));
+            var empty = RustyUi.Empty("\uE8A6", "This layout has no tiles",
+                "Add a window region or a widget. Window feeds start only after you review the sources and choose Start feeds.");
+            boardViewport.Content = Stack(empty, RustyUi.Toolbar(
+                ActionButton("Choose a window…", () => BeginEdit(null), true),
+                ActionButton("Clock", () => BeginEdit(null, "Clock")),
+                ActionButton("Countdown", () => BeginEdit(null, "Countdown")),
+                ActionButton("System meters", () => BeginEdit(null, "System")),
+                ActionButton("Note", () => BeginEdit(null, "Note"))));
             return;
         }
         DrawCanvas(data);
@@ -296,10 +342,16 @@ public sealed partial class MainWindow
         });
         var options = IconButton("\uE712", $"Options for {tile.Label}");
         options.Click += (_, _) => menu.ShowAt(options);
-        var header = Row(new FontIcon { Glyph = tile.Kind switch
+        options.Width = options.Height = 28;
+        var glyph = new FontIcon { Glyph = tile.Kind switch
         {
             "Clock" => "\uE823", "Countdown" => "\uE916", "Note" => "\uE70B", "System" => "\uE9D9", _ => "\uE8A6"
-        }, FontSize = 14 }, Label(tile.Label), options);
+        }, FontSize = 14 };
+        var title = RustyUi.Cell(tile.Label);
+        title.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        var header = Row(glyph, title, options);
+        header.ColumnSpacing = 6;
+        header.SizeChanged += (_, args) => glyph.Visibility = ShowIf(args.NewSize.Width >= 116);
         header.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         var body = Stack();
         body.Spacing = 5;
@@ -315,7 +367,7 @@ public sealed partial class MainWindow
             case "Window":
                 var photo = new Image { Stretch = Stretch.Uniform };
                 scroll.SizeChanged += (_, _) => photo.Height = Math.Max(1, scroll.ActualHeight - 30);
-                var status = Caption(tile.Connected == null ? "Disconnected" : data.Running ? "Connecting…" : "Paused");
+                var status = RustyUi.Cell(tile.Connected == null ? "Disconnected" : data.Running ? "Connecting…" : "Feeds paused", muted: true);
                 body.Children.Add(status);
                 if (tile.Connected == null)
                     body.Children.Add(ActionButton("Reconnect…", () => BeginEdit(index)));
@@ -341,9 +393,8 @@ public sealed partial class MainWindow
                 AddMeter(body, tile);
                 break;
             case "Clock":
-                var clock = ValueLabel();
-                var date = Caption("");
-                body.Children.Add(clock);
+                var clock = Readout(body);
+                var date = RustyUi.Cell("", muted: true);
                 body.Children.Add(date);
                 clocks.Add(() =>
                 {
@@ -353,10 +404,9 @@ public sealed partial class MainWindow
                 });
                 break;
             case "Countdown":
-                var value = ValueLabel();
+                var value = Readout(body);
                 var toggle = ActionButton("Start", () => Change("toggle"), true);
-                body.Children.Add(value);
-                body.Children.Add(Line(toggle, ActionButton("Reset", () => Change("reset"))));
+                body.Children.Add(RustyUi.Toolbar(toggle, ActionButton("Reset", () => Change("reset"))));
                 clocks.Add(() =>
                 {
                     long ms = tile.Deadline is long end ? Math.Clamp(end - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 0, tile.Seconds * 1000) : tile.Remaining;
@@ -443,41 +493,63 @@ public sealed partial class MainWindow
         int? index = editTile;
         editTile = null;
         var tile = index is int i && i < data.Tiles.Length ? data.Tiles[i] : null;
-        var kind = new ComboBox { Header = "Tile type", IsEnabled = tile == null, MinWidth = 180 };
+        static CheckBox Option(string text, bool value)
+        {
+            var box = new CheckBox { Content = Wrap(text), IsChecked = value, HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetName(box, text);
+            return box;
+        }
+        var kind = new ComboBox { Header = "Tile type", IsEnabled = tile == null, HorizontalAlignment = HorizontalAlignment.Stretch };
         string[] kinds = ["Window", "Clock", "Countdown", "System", "Note"];
         foreach (var type in kinds) kind.Items.Add(type);
         kind.SelectedIndex = Array.IndexOf(kinds, tile?.Kind ?? newKind);
         var label = new TextBox { Header = "Label", MaxLength = 80, Text = tile?.Label ?? newKind };
         var options = Stack();
-        var note = new TextBox { Header = "Plain text · stored locally", AcceptsReturn = true, Text = tile?.Text ?? "", MaxLength = 2000, TextWrapping = TextWrapping.Wrap, MinHeight = 150 };
+        var note = new TextBox { Header = "Plain text · stored locally", AcceptsReturn = true, Text = tile?.Text ?? "",
+            MaxLength = 2000, TextWrapping = TextWrapping.Wrap, MinHeight = 180, MaxHeight = 320 };
         var seconds = new NumberBox { Header = "Duration in seconds", Value = tile?.Kind == "Countdown" ? tile.Seconds : 300, Minimum = 1, Maximum = 86399, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        var utc = new CheckBox { Content = "Use UTC instead of local time", IsChecked = tile?.Utc ?? false };
-        var twelve = new CheckBox { Content = "12-hour clock", IsChecked = tile?.Twelve ?? false };
-        var showSeconds = new CheckBox { Content = "Show seconds", IsChecked = tile?.ShowSeconds ?? true };
-        var date = new CheckBox { Content = "Show date", IsChecked = tile?.Date ?? true };
-        var capacity = new CheckBox { Content = "Include used and total physical memory", IsChecked = tile?.Capacity ?? false };
+        var utc = Option("Use UTC instead of local time", tile?.Utc ?? false);
+        var twelve = Option("12-hour clock", tile?.Twelve ?? false);
+        var showSeconds = Option("Show seconds", tile?.ShowSeconds ?? true);
+        var date = Option("Show date", tile?.Date ?? true);
+        var capacity = Option("Include used and total physical memory", tile?.Capacity ?? false);
         var metric = Choice("System counters", tile?.Metric, "Both", "Cpu", "Memory");
         var tone = Choice("Text color", tile?.Tone, "Normal", "Accent", "Green", "Orange");
-        var size = new NumberBox { Header = "Text size", Minimum = 12, Maximum = 40, Value = tile?.Kind == "Note" ? tile.Size : 18, Width = 135,
+        var size = new NumberBox { Header = "Text size", Minimum = 12, Maximum = 40, Value = tile?.Kind == "Note" ? tile.Size : 18,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
         var noteEditor = EditNote(note, size, tone);
-        var remember = new CheckBox { Content = "Remember this exact window between sessions", IsChecked = tile?.Remember ?? false };
+        var remember = Option("Remember this exact window between sessions", tile?.Remember ?? false);
         var crop = tile?.Crop ?? new Crop(0, 0, 1, 1);
         var edges = new[] { ("Left", crop.Left), ("Top", crop.Top), ("Right", crop.Right), ("Bottom", crop.Bottom) }
-            .Select(edge => new NumberBox { Header = edge.Item1 + " %", Minimum = 0, Maximum = 100, Value = edge.Item2 * 100, Width = 110 }).ToArray();
-        var edgeLine = Line(edges);
-        var sourceList = new ListView { Height = 180, SelectionMode = ListViewSelectionMode.Single };
+            .Select(edge => new NumberBox { Header = edge.Item1 + " %", Minimum = 0, Maximum = 100, Value = edge.Item2 * 100 }).ToArray();
+        var edgeLine = RustyUi.Pair(RustyUi.Cells((edges[0], 1), (edges[1], 1)),
+            RustyUi.Cells((edges[2], 1), (edges[3], 1)), 408);
+        var sourceList = new ListView { MaxHeight = 280, SelectionMode = ListViewSelectionMode.Single };
         AutomationProperties.SetName(sourceList, "Available windows");
         var filter = new TextBox { PlaceholderText = "Search by app or title" };
         windowQuery = filter;
         AutomationProperties.SetName(filter, "Search windows");
+        ToolTipService.SetToolTip(filter, "Search windows (Ctrl+F)");
+        var sourceStatus = Hint("List windows to choose a source. Listing titles does not start capture.");
         Source[] sources = [];
+        bool listed = false;
         long picker = 0;
         void Filter()
         {
             sourceList.Items.Clear();
             foreach (var s in sources.Where(s => $"{s.App} {s.Title}".Contains(filter.Text.Trim(), StringComparison.OrdinalIgnoreCase)))
-                sourceList.Items.Add(new ListViewItem { Tag = s, Content = Stack(Label(s.Title), Caption(s.App)) });
+            {
+                var item = new ListViewItem { Tag = s, Style = StyleFor("ResultItem"),
+                    Content = Lines(RustyUi.Cell(s.Title), RustyUi.Cell(s.App, muted: true)) };
+                AutomationProperties.SetName(item, $"{s.Title} · {s.App}");
+                ToolTipService.SetToolTip(item, $"{s.Title}\n{s.App}");
+                sourceList.Items.Add(item);
+            }
+            if (!listed) return;
+            sourceStatus.Text = sources.Length == 0 ? "Restore a visible, unprotected app window, then refresh."
+                : sourceList.Items.Count == 0 ? "No matches. Try another app or clear the search."
+                : $"{sourceList.Items.Count} of {sources.Length} windows";
         }
         filter.TextChanged += (_, _) => Filter();
         var read = ActionButton("List / refresh windows", async () =>
@@ -486,8 +558,8 @@ public sealed partial class MainWindow
             var result = await CallAsync(new { op = "sources", host = Environment.ProcessId });
             picker = result.GetProperty("picker").GetInt64();
             sources = result.GetProperty("entries").Deserialize<Source[]>(MosaicJson) ?? [];
+            listed = true;
             Filter();
-            if (sources.Length == 0) Notify("Restore a visible, unprotected app window, then refresh the list.");
         });
         var preview = CropPreview(edges, data.Revision, async live =>
         {
@@ -499,41 +571,35 @@ public sealed partial class MainWindow
             var reply = await CallAsync(new { op = "startCrop", index, revision = data.Revision, picker, source = chosen?.Index });
             return reply.GetProperty("id").GetInt64();
         });
+        var sourcePanel = Card(Stack(Heading("Source window"),
+            Hint(tile?.Connected == null ? "Choose one visible app window. Private and protected windows are excluded."
+                : $"Current source: {tile.Connected}. Choose a different window to reconnect."),
+            read, filter, Lines(sourceStatus, sourceList), Lines(remember,
+                Hint("Optional: saves the title, app name and window/process identity locally. Reopening checks the exact window and never starts capture."))));
+        var reset = ActionButton("Whole window", () =>
+        {
+            for (int j = 0; j < 4; j++) edges[j].Value = j < 2 ? 0 : 100;
+            return Task.CompletedTask;
+        });
+        var cropPanel = Card(Stack(Heading("Crop region"), preview, edgeLine,
+            Hint("Edges are percentages of the full source window, including its frame."), reset));
+        var windowEditor = RustyUi.Pair(sourcePanel, cropPanel, 824, .8);
+        var systemEditor = Card(Stack(RustyUi.Pair(metric, capacity, 580, .8),
+            Hint("Sample CPU and physical memory once per second on the dashboard. No process list or history is saved.")));
+        capacity.VerticalAlignment = VerticalAlignment.Bottom;
+        var clockEditor = Card(RustyUi.Tiles(new[] { utc, twelve, showSeconds, date }, 235, 2));
+        var countdownEditor = Card(Stack(seconds, Hint("Running countdowns continue across restarts. Completion is visual only.")));
         void Fields()
         {
             options.Children.Clear();
-            switch ((string)kind.SelectedItem)
+            options.Children.Add((string)kind.SelectedItem switch
             {
-                case "Note": options.Children.Add(noteEditor); break;
-                case "System":
-                    options.Children.Add(metric);
-                    options.Children.Add(capacity);
-                    options.Children.Add(Wrap("Sample CPU and physical memory once per second while on the dashboard. No process list or history is saved."));
-                    break;
-                case "Clock":
-                    options.Children.Add(utc);
-                    options.Children.Add(twelve);
-                    options.Children.Add(showSeconds);
-                    options.Children.Add(date);
-                    break;
-                case "Countdown": options.Children.Add(seconds); options.Children.Add(Wrap("Running countdowns continue across restarts. Completion is visual only.")); break;
-                default:
-                    options.Children.Add(Wrap(tile?.Connected == null ? "Select one visible app window. Private and protected windows are excluded." : $"Current source: {tile.Connected}. Choose a new window below to reconnect."));
-                    options.Children.Add(read);
-                    options.Children.Add(filter);
-                    options.Children.Add(sourceList);
-                    options.Children.Add(remember);
-                    options.Children.Add(Wrap("Optional: saves the title, app name and window/process identity locally. Reopening checks the exact window and never starts capture."));
-                    options.Children.Add(Wrap("Crop edges are percentages of the full source window, including its frame."));
-                    options.Children.Add(preview);
-                    options.Children.Add(edgeLine);
-                    options.Children.Add(ActionButton("Whole window", () =>
-                    {
-                        for (int j = 0; j < 4; j++) edges[j].Value = j < 2 ? 0 : 100;
-                        return Task.CompletedTask;
-                    }));
-                    break;
-            }
+                "Note" => noteEditor,
+                "System" => systemEditor,
+                "Clock" => clockEditor,
+                "Countdown" => countdownEditor,
+                _ => windowEditor
+            });
         }
         Fields();
         kind.SelectionChanged += async (_, _) =>
@@ -554,22 +620,27 @@ public sealed partial class MainWindow
         foreach (var combo in new[] { metric, tone }) combo.SelectionChanged += (_, _) => dirty = true;
         foreach (var box in edges.Append(seconds).Append(size)) box.ValueChanged += (_, _) => dirty = true;
         editor.Children.Clear();
-        editor.Children.Add(Card(Stack(kind, label, options, Wrap("Labels, notes, timers and crops save locally when you apply. Saving does not start capture."),
-            Line(ActionButton(tile == null ? "Add tile" : "Apply edits", async () =>
+        editor.Children.Add(RustyUi.Pair(kind, label, 492, .54));
+        editor.Children.Add(options);
+        var apply = ActionButton(tile == null ? "Add tile" : "Apply edits", async () =>
+        {
+            if (edges.Any(n => !double.IsFinite(n.Value)) || !double.IsFinite(seconds.Value) || !double.IsFinite(size.Value)) throw new InvalidOperationException("Complete the numeric fields.");
+            var chosen = (sourceList.SelectedItem as ListViewItem)?.Tag as Source;
+            if (stopCrop != null) await stopCrop();
+            await Commit(new
             {
-                if (edges.Any(n => !double.IsFinite(n.Value)) || !double.IsFinite(seconds.Value) || !double.IsFinite(size.Value)) throw new InvalidOperationException("Complete the numeric fields.");
-                var chosen = (sourceList.SelectedItem as ListViewItem)?.Tag as Source;
-                if (stopCrop != null) await stopCrop();
-                await Commit(new
-                {
-                    op = "saveTile", index, revision = data.Revision, label = label.Text, kind = (string)kind.SelectedItem,
-                    text = note.Text, utc = utc.IsChecked, twelve = twelve.IsChecked, seconds = (long)seconds.Value, picker,
-                    date = date.IsChecked, showSeconds = showSeconds.IsChecked, metric = metric.SelectedItem, capacity = capacity.IsChecked,
-                    size = (int)size.Value, tone = tone.SelectedItem, remember = remember.IsChecked,
-                    source = chosen?.Index, crop = new { left = edges[0].Value / 100, top = edges[1].Value / 100, right = edges[2].Value / 100, bottom = edges[3].Value / 100 }
-                }, select: index ?? data.Tiles.Length);
-                dirty = false;
-            }, true), ActionButton("Cancel", () => { dirty = false; GoTo(0); return Task.CompletedTask; })))));
+                op = "saveTile", index, revision = data.Revision, label = label.Text, kind = (string)kind.SelectedItem,
+                text = note.Text, utc = utc.IsChecked, twelve = twelve.IsChecked, seconds = (long)seconds.Value, picker,
+                date = date.IsChecked, showSeconds = showSeconds.IsChecked, metric = metric.SelectedItem, capacity = capacity.IsChecked,
+                size = (int)size.Value, tone = tone.SelectedItem, remember = remember.IsChecked,
+                source = chosen?.Index, crop = new { left = edges[0].Value / 100, top = edges[1].Value / 100, right = edges[2].Value / 100, bottom = edges[3].Value / 100 }
+            }, select: index ?? data.Tiles.Length);
+            dirty = false;
+        }, true);
+        var cancel = ActionButton("Cancel", () => { dirty = false; GoTo(0); return Task.CompletedTask; });
+        studioFooter.Child = RustyUi.Pair(RustyUi.Toolbar(apply, cancel),
+            Hint("Labels, notes, timers and crops save locally. Saving does not start capture."), 572, .65);
+        studioViewport.ChangeView(null, 0, null, true);
     }
 
     private async Task Layouts()
@@ -593,7 +664,7 @@ public sealed partial class MainWindow
                 var prompt = new ContentDialog
                 {
                     Title = op switch { "new" => "New layout", "rename" => "Rename layout", _ => "Copy layout" },
-                    Content = Stack(field, Caption("Choose a unique name, up to 48 characters.")),
+                    Content = Stack(field, Hint("Choose a unique name, up to 48 characters.")),
                     PrimaryButtonText = "Save", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary
                 };
                 void Validate() => prompt.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(field.Text) &&
@@ -611,13 +682,13 @@ public sealed partial class MainWindow
         }
         var add = ActionButton("New layout", () => Change("new"), true);
         add.IsEnabled = data.Layouts.Length < 24;
-        layouts.Children.Add(Card(Stack(Heading($"Active · {data.Layouts[data.Active]}"),
-            Caption($"{data.Layouts.Length} of 24 layouts · Diagrams show tile placement, never captured images."), add)));
+        layouts.Children.Add(RustyUi.Toolbar(add, Hint($"{data.Layouts.Length} of 24 layouts  ·  Diagrams show tile placement, never captured images.")));
+        var gallery = new List<FrameworkElement>();
         for (int i = 0; i < data.Layouts.Length; i++)
         {
             int id = i;
             var spec = data.Diagrams[i];
-            var commands = Line(ActionButton(id == data.Active ? "Current" : "Open", () => Change("open", id)));
+            var commands = RustyUi.Toolbar(ActionButton("Open", () => Change("open", id), id == data.Active));
             if (data.Layouts.Length < 24) commands.Children.Add(ActionButton("Copy", () => Change("copyLayout", id)));
             commands.Children.Add(ActionButton("Rename", () => Change("rename", id)));
             if (data.Layouts.Length > 1)
@@ -626,21 +697,32 @@ public sealed partial class MainWindow
                     if (await AskMosaic("Delete layout?", $"Remove {data.Layouts[id]} and all its saved tiles?", "Delete"))
                         await Change("deleteLayout", id);
                 }));
-            var canvas = new Canvas { Width = 88, Height = 56, Background = (Brush)Application.Current.Resources["PreviewTint"] };
+            var canvas = new Canvas { Width = 104, Height = 66 };
             foreach (var rect in spec.Rects)
             {
                 var mini = new Border
                 {
                     Background = (Brush)Application.Current.Resources["PreviewAccent"], Opacity = .78,
-                    Width = Math.Max(1, 88 * (rect.Right - rect.Left) - 2), Height = Math.Max(1, 56 * (rect.Bottom - rect.Top) - 2)
+                    Width = Math.Max(1, canvas.Width * (rect.Right - rect.Left) - 2),
+                    Height = Math.Max(1, canvas.Height * (rect.Bottom - rect.Top) - 2),
+                    CornerRadius = new(2)
                 };
-                Canvas.SetLeft(mini, 88 * rect.Left + 1);
-                Canvas.SetTop(mini, 56 * rect.Top + 1);
+                Canvas.SetLeft(mini, canvas.Width * rect.Left + 1);
+                Canvas.SetTop(mini, canvas.Height * rect.Top + 1);
                 canvas.Children.Add(mini);
             }
-            layouts.Children.Add(Card(Row(canvas,
-                Stack(Label(data.Layouts[id]), Caption($"{spec.Rects.Length} tiles · {(spec.Grid ? "Grid" : "Freeform")}")), commands)));
+            var picture = RustyUi.Inset(canvas);
+            picture.Padding = new(5);
+            var title = Heading(data.Layouts[id]);
+            title.TextWrapping = TextWrapping.Wrap;
+            title.TextTrimming = TextTrimming.None;
+            var summary = Lines(title, Hint($"{spec.Rects.Length} tiles  ·  {(spec.Grid ? "Grid" : "Freeform")}"));
+            if (id == data.Active) summary.Children.Add(RustyUi.Badge("Active"));
+            foreach (Button command in commands.Children)
+                AutomationProperties.SetName(command, $"{command.Content} · {data.Layouts[id]}");
+            gallery.Add(Card(Stack(Row(picture, summary, new Grid()), commands)));
         }
+        layouts.Children.Add(RustyUi.Tiles(gallery, 360, 3));
     }
 
     partial void OnPreviewClosed()

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
@@ -11,7 +12,7 @@ public sealed partial class MainWindow
 {
     private static ComboBox Choice(string header, string? current, params string[] values)
     {
-        var choice = new ComboBox { Header = header, MinWidth = 170 };
+        var choice = new ComboBox { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var value in values) choice.Items.Add(value);
         choice.SelectedIndex = Math.Max(0, Array.IndexOf(values, current));
         return choice;
@@ -21,20 +22,23 @@ public sealed partial class MainWindow
     {
         void Counter(string key, string label)
         {
-            var value = Wrap($"{label} · Sampling…");
+            var value = RustyUi.Cell("Sampling…", true);
             var gauge = new ProgressBar { Maximum = 100, MinHeight = 6 };
-            body.Children.Add(value);
-            body.Children.Add(gauge);
+            AutomationProperties.SetName(gauge, $"{label} usage");
+            body.Children.Add(Lines(RustyUi.Cells((RustyUi.Cell(label), 1), (value, 1)), gauge));
+            var memory = Hint("");
+            if (tile.Capacity && key == "ram") body.Children.Add(memory);
             meters.Add(sample =>
             {
                 var field = sample.GetProperty(key);
                 bool valid = field.ValueKind == JsonValueKind.Number;
-                gauge.Value = valid ? field.GetDouble() : 0;
-                value.Text = valid ? $"{label}   {gauge.Value:0}%" : $"{label}   —";
-                if (valid && tile.Capacity && key == "ram")
+                gauge.Visibility = ShowIf(valid);
+                if (valid) gauge.Value = field.GetDouble();
+                value.Text = valid ? $"{gauge.Value:0}%" : "—";
+                if (tile.Capacity && key == "ram")
                 {
                     double GiB(string name) => sample.GetProperty(name).GetDouble() / 1073741824.0;
-                    value.Text += $"   ·   {GiB("used"):0.0} / {GiB("total"):0.0} GiB";
+                    memory.Text = valid ? $"{GiB("used"):0.0} / {GiB("total"):0.0} GiB" : "";
                 }
             });
         }
@@ -47,9 +51,23 @@ public sealed partial class MainWindow
     private static TextBlock FormattedNote(string text, int size, string? tone)
     {
         var output = new TextBlock { FontSize = size, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        if (tone == "Accent") output.Foreground = (Brush)Application.Current.Resources["PreviewAccent"];
-        if (tone == "Green") output.Foreground = new SolidColorBrush(Microsoft.UI.Colors.MediumSeaGreen);
-        if (tone == "Orange") output.Foreground = new SolidColorBrush(Microsoft.UI.Colors.DarkOrange);
+        void ApplyTone()
+        {
+            if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)
+            {
+                output.ClearValue(TextBlock.ForegroundProperty);
+                return;
+            }
+            bool light = output.ActualTheme == ElementTheme.Light;
+            if (tone == "Accent") output.Foreground = (Brush)Application.Current.Resources["PreviewAccent"];
+            if (tone == "Green") output.Foreground = new SolidColorBrush(light ? Microsoft.UI.Colors.DarkGreen : Microsoft.UI.Colors.MediumSeaGreen);
+            if (tone == "Orange") output.Foreground = new SolidColorBrush(light ? Microsoft.UI.Colors.SaddleBrown : Microsoft.UI.Colors.DarkOrange);
+        }
+        if (tone is "Accent" or "Green" or "Orange")
+        {
+            ApplyTone();
+            output.ActualThemeChanged += (_, _) => ApplyTone();
+        }
         int number = 0;
         foreach (var raw in text.ReplaceLineEndings("\n").Split('\n'))
         {
@@ -80,14 +98,16 @@ public sealed partial class MainWindow
         return output;
     }
 
-    private StackPanel EditNote(TextBox note, NumberBox size, ComboBox tone)
+    private Grid EditNote(TextBox note, NumberBox size, ComboBox tone)
     {
-        var preview = new ScrollViewer { MaxHeight = 200 };
-        var length = Caption("");
+        var preview = new ScrollViewer { MaxHeight = 320 };
+        AutomationProperties.SetName(preview, "Formatted note preview");
+        var length = Hint("");
         void Refresh()
         {
             length.Text = $"Preview · {note.Text.Length:N0} / 2,000";
-            if (double.IsFinite(size.Value)) preview.Content = FormattedNote(note.Text, (int)size.Value, tone.SelectedItem as string);
+            if (double.IsFinite(size.Value)) preview.Content = note.Text.Length == 0 ? Hint("Type a note to see its formatting here.")
+                : FormattedNote(note.Text, (int)size.Value, tone.SelectedItem as string);
         }
         note.TextChanged += (_, _) => Refresh();
         size.ValueChanged += (_, _) => Refresh();
@@ -103,7 +123,9 @@ public sealed partial class MainWindow
             note.Select(start + marker.Length, length);
             return Task.CompletedTask;
         });
-        return Stack(Line(size, tone), Line(Format("Bold", "**"), Format("Italic", "_"), Format("Code", "`")),
-            note, Wrap("Start a line with # for a heading or - for a bullet. Links and HTML are never opened."), length, preview);
+        var input = Card(Stack(RustyUi.Pair(size, tone, 298, .78),
+            RustyUi.Toolbar(Format("Bold", "**"), Format("Italic", "_"), Format("Code", "`")),
+            note, Hint("Start a line with # for a heading or - for a bullet. Links and HTML are never opened.")));
+        return RustyUi.Pair(input, Card(Stack(length, preview)), 686, 1.08);
     }
 }
